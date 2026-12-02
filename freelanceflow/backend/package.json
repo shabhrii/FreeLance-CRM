@@ -8,7 +8,13 @@
     "build": "tsc",
     "test": "jest",
     "start": "node dist/index.js",
-    "lint": "eslint src/**/*.ts"
+    "lint": "eslint src/**/*.ts",
+    "prisma:generate": "prisma generate --schema=../database/prisma/schema.prisma",
+    "prisma:push": "prisma db push --schema=../database/prisma/schema.prisma",
+    "prisma:migrate": "prisma migrate deploy --schema=../database/prisma/schema.prisma"
+  },
+  "prisma": {
+    "schema": "../database/prisma/schema.prisma"
   },
   "dependencies": {
     "@prisma/client": "^6.4.1",
