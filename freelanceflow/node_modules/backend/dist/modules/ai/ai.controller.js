@@ -3,14 +3,18 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.getClientHealth = exports.generateProposal = void 0;
+exports.sendProposal = exports.formatProposalHtml = exports.getClientHealth = exports.generateProposal = exports.getGroqClient = void 0;
 const prisma_1 = __importDefault(require("../../lib/prisma"));
 const groq_sdk_1 = __importDefault(require("groq-sdk"));
-const groq = process.env.GROQ_API_KEY ? new groq_sdk_1.default({ apiKey: process.env.GROQ_API_KEY }) : null;
+const getGroqClient = () => {
+    return process.env.GROQ_API_KEY ? new groq_sdk_1.default({ apiKey: process.env.GROQ_API_KEY }) : null;
+};
+exports.getGroqClient = getGroqClient;
 const generateProposal = async (req, res) => {
     try {
         const userId = req.user?.id;
         const { clientId, projectScope, budget, timeline } = req.body;
+        const groq = (0, exports.getGroqClient)();
         if (!groq) {
             res.status(503).json({ error: 'AI service unavailable: Missing GROQ_API_KEY' });
             return;
@@ -29,9 +33,10 @@ Estimated Budget: $${budget}
 Timeline: ${timeline}
 
 Keep it concise, professional, and structured with an introduction, scope, timeline, and pricing section.`;
+        const model = process.env.GROQ_MODEL || 'openai/gpt-oss-20b';
         const chatCompletion = await groq.chat.completions.create({
             messages: [{ role: 'user', content: prompt }],
-            model: 'llama-3.1-8b-instant',
+            model,
         });
         const proposal = chatCompletion.choices[0]?.message?.content || '';
         res.json({ proposal });
@@ -46,6 +51,7 @@ const getClientHealth = async (req, res) => {
     try {
         const userId = req.user?.id;
         const clientId = req.params.clientId;
+        const groq = (0, exports.getGroqClient)();
         if (!groq) {
             res.status(503).json({ error: 'AI service unavailable: Missing GROQ_API_KEY' });
             return;
@@ -99,9 +105,10 @@ Current pipeline status: ${client.status}
 Calculated health score: ${healthScore}/100
 
 Example format: "At risk — no contact in 18 days, one overdue invoice." or "Healthy — active projects and no overdue invoices."`;
+        const model = process.env.GROQ_MODEL || 'openai/gpt-oss-20b';
         const chatCompletion = await groq.chat.completions.create({
             messages: [{ role: 'user', content: prompt }],
-            model: 'llama-3.1-8b-instant',
+            model,
         });
         const summary = chatCompletion.choices[0]?.message?.content || 'Health summary unavailable.';
         // Cache the health score
@@ -117,3 +124,113 @@ Example format: "At risk — no contact in 18 days, one overdue invoice." or "He
     }
 };
 exports.getClientHealth = getClientHealth;
+const formatProposalHtml = (clientName, subject, proposalContent) => {
+    const paragraphs = proposalContent
+        .split('\n\n')
+        .map(p => `<p style="margin: 0 0 16px 0; line-height: 1.65; color: #334155;">${p.replace(/\n/g, '<br/>')}</p>`)
+        .join('');
+    return `
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>${subject}</title>
+</head>
+<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #f8fafc; margin: 0; padding: 24px; color: #1e293b;">
+  <div style="max-width: 620px; margin: 0 auto; background: #ffffff; border-radius: 8px; border: 1px solid #e2e8f0; overflow: hidden; box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05);">
+    <div style="background: #0f172a; color: #ffffff; padding: 28px 32px;">
+      <h1 style="margin: 0 0 6px 0; font-size: 20px; font-weight: 700; letter-spacing: -0.025em; color: #ffffff;">FreelanceFlow Proposal</h1>
+      <p style="margin: 0; font-size: 13px; color: #94a3b8;">Prepared exclusively for ${clientName}</p>
+    </div>
+    <div style="padding: 32px 32px 24px 32px; font-size: 15px;">
+      ${paragraphs}
+    </div>
+    <div style="background: #f8fafc; padding: 20px 32px; font-size: 12px; color: #64748b; text-align: center; border-top: 1px solid #e2e8f0;">
+      <p style="margin: 0;">Sent via <strong>FreelanceFlow CRM</strong> • Delivered by Resend</p>
+    </div>
+  </div>
+</body>
+</html>
+  `.trim();
+};
+exports.formatProposalHtml = formatProposalHtml;
+const sendProposal = async (req, res) => {
+    try {
+        const userId = req.user?.id;
+        const { clientId, recipientEmail, subject, proposalContent } = req.body;
+        if (!clientId || !recipientEmail || !subject || !proposalContent) {
+            res.status(400).json({ error: 'Missing required fields: clientId, recipientEmail, subject, and proposalContent are required.' });
+            return;
+        }
+        const client = await prisma_1.default.client.findFirst({
+            where: { id: clientId, userId }
+        });
+        if (!client) {
+            res.status(404).json({ error: 'Client not found' });
+            return;
+        }
+        const apiKey = process.env.RESEND_API_KEY;
+        if (!apiKey) {
+            res.status(503).json({ error: 'Email service unavailable: Missing RESEND_API_KEY' });
+            return;
+        }
+        const html = (0, exports.formatProposalHtml)(client.name, subject, proposalContent);
+        const resendResponse = await fetch('https://api.resend.com/emails', {
+            method: 'POST',
+            headers: {
+                'Authorization': `Bearer ${apiKey}`,
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+                from: 'FreelanceFlow <onboarding@resend.dev>',
+                to: [recipientEmail],
+                subject,
+                html,
+                text: proposalContent,
+            }),
+        });
+        const resendData = await resendResponse.json();
+        if (!resendResponse.ok) {
+            console.error('[Resend Error]:', resendData);
+            res.status(resendResponse.status || 500).json({
+                error: resendData.message || 'Failed to dispatch email via Resend',
+                details: resendData
+            });
+            return;
+        }
+        // Update Client status to "Proposal Sent"
+        const updatedClient = await prisma_1.default.client.update({
+            where: { id: clientId },
+            data: { status: 'Proposal Sent' }
+        });
+        // Create ActivityLog entry
+        await prisma_1.default.activityLog.create({
+            data: {
+                clientId,
+                action: 'Proposal Sent',
+                details: `Proposal sent via Resend to ${recipientEmail} with subject "${subject}"`
+            }
+        });
+        // Create in-app Notification for user
+        if (userId) {
+            await prisma_1.default.notification.create({
+                data: {
+                    userId,
+                    title: `Proposal Sent: ${client.name}`,
+                    message: `Emailed proposal "${subject}" to ${recipientEmail}`
+                }
+            });
+        }
+        res.json({
+            success: true,
+            emailId: resendData.id,
+            client: updatedClient,
+            message: `Proposal successfully sent to ${recipientEmail}!`
+        });
+    }
+    catch (error) {
+        console.error('Error sending proposal:', error);
+        res.status(500).json({ error: 'Failed to send proposal email' });
+    }
+};
+exports.sendProposal = sendProposal;
